@@ -305,3 +305,46 @@ test('public filters: city covers home city and travel cities; categories; sorti
   assert.equal(facets.categories.find((c) => c.slug === 'singer').count, 1);
   assert.ok(facets.cities.every((c) => c.count > 0));
 });
+
+test('sorting: top rated uses the rating visitors see, then review count; pagination keeps the order', async (t) => {
+  const { app, cleanup } = await makeApp();
+  t.after(cleanup);
+  const call = api(app, await login(app));
+  const mk = async (n, over) => (await call('POST', '/artists', artistPayload(app, { fullName: `Person${n} Sample`, stageName: `Stage${n}`, phone: `987600000${n}`, email: `p${n}@example.com`, instagram: `@handle${n}`, headline: `Act number ${n}`, ...over }))).json().artist;
+  // overall = mean of the five category scores
+  const R = { 5: [5, 5, 5, 5, 5], 4.8: [5, 5, 5, 5, 4] };
+  const addReviews = (artist, scores) => {
+    for (const s of scores) {
+      const b = app.db.prepare(`INSERT INTO bookings(artist_id, client_name) VALUES(?, 'Client')`).run(artist.id).lastInsertRowid;
+      const rr = app.db.prepare(`INSERT INTO review_requests(booking_id, artist_id, token_hash, expires_at) VALUES(?,?,?, datetime('now','+30 days'))`).run(b, artist.id, `h${artist.id}-${b}`).lastInsertRowid;
+      const [p, f, pr, c, v] = s;
+      app.db.prepare(`INSERT INTO reviews(review_request_id, artist_id, booking_id, reviewer_name, r_punctuality, r_performance, r_professionalism, r_communication, r_value, rating_overall, status) VALUES(?,?,?,?,?,?,?,?,?,?, 'approved')`).run(rr, artist.id, b, 'X Y', p, f, pr, c, v, (p + f + pr + c + v) / 5);
+    }
+  };
+  const featured = await mk(1, { featured: true, yearsExperience: 20, eventsDone: 100 }); // 4.8 x3, featured
+  const star = await mk(2, { yearsExperience: 3, eventsDone: 600 }); // 4.93 -> shows 4.9
+  const busy = await mk(3, { yearsExperience: 7, eventsDone: 20 }); // 4.8 x4: same displayed rating, more reviews
+  const fresh = await mk(4, { yearsExperience: 12, eventsDone: 300 }); // one review: rating hidden
+  addReviews(featured, [R[4.8], R[4.8], R[4.8]]);
+  addReviews(star, [R[5], R[5], R[4.8]]);
+  addReviews(busy, [R[4.8], R[4.8], R[4.8], R[4.8]]);
+  addReviews(fresh, [R[5]]);
+
+  const order = async (qs) => (await app.inject({ url: `/api/public/artists?${qs}` })).json().artists.map((a) => a.id);
+  const ids = (...a) => a.map((x) => x.publicId);
+
+  const top = await order('sort=top');
+  assert.deepEqual(top, ids(star, busy, featured, fresh), '4.9 first, then 4.8 with more reviews, featured no longer outranks a rating, unrated last');
+  const shown = (await app.inject({ url: '/api/public/artists?sort=top' })).json().artists;
+  assert.deepEqual(shown.map((a) => a.rating && a.rating.avg), [4.9, 4.8, 4.8, null]);
+  assert.deepEqual(await order('sort=experience'), ids(featured, fresh, busy, star));
+  assert.deepEqual(await order('sort=events'), ids(star, fresh, featured, busy));
+  assert.equal((await order('sort=new')).length, 4);
+
+  // pages must stitch back into exactly the same order
+  for (const sort of ['top', 'experience', 'events', 'new']) {
+    const full = await order(`sort=${sort}`);
+    const stitched = [...(await order(`sort=${sort}&limit=1&page=1`)), ...(await order(`sort=${sort}&limit=1&page=2`)), ...(await order(`sort=${sort}&limit=1&page=3`)), ...(await order(`sort=${sort}&limit=1&page=4`))];
+    assert.deepEqual(stitched, full, `paging keeps ${sort} order`);
+  }
+});

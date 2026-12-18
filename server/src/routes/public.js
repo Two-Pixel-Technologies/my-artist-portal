@@ -4,6 +4,7 @@ import path from 'node:path';
 import { OCCASIONS, REVIEW_CATEGORIES } from '../config.js';
 import { getSetting, notify } from '../db.js';
 import { badRequest, HttpError } from '../errors.js';
+import { enquiryDateProblem } from '../dates.js';
 import { generateEnquiryRef, hashIp, normalizePhone, sha256 } from '../security.js';
 import { listPublicArtists, publicFacets } from '../services/public.js';
 import { publicDir } from '../services/images.js';
@@ -14,7 +15,15 @@ const enquiryInput = z.object({
   name: z.string().trim().min(2, 'Please enter your name').max(80),
   phone: z.string().refine((v) => normalizePhone(v), 'Enter a valid 10-digit mobile number').transform((v) => normalizePhone(v)),
   email: z.string().trim().max(160).nullish().transform((v) => v || null).refine((v) => v === null || /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v), 'Invalid email'),
-  eventDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use a valid date').nullish().transform((v) => v || null),
+  eventDate: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, 'Use a valid date')
+    .nullish()
+    .transform((v) => v || null)
+    .superRefine((v, ctx) => {
+      const problem = v ? enquiryDateProblem(v) : null;
+      if (problem) ctx.addIssue({ code: 'custom', message: problem });
+    }),
   eventCity: optStr(80),
   occasion: z.enum(OCCASIONS).nullish().transform((v) => v ?? null),
   message: optStr(1000),
@@ -66,6 +75,51 @@ function lookupReviewRequest(db, token) {
   return { state: 'valid', row };
 }
 
+const MAX_MESSAGE_CHARS = 5000;
+
+/**
+ * A repeat submission inside the dedupe window must not lose information. The original enquiry (ref, artist, status, notes)
+ * is kept; anything new is added to it: blank fields are filled in, and differing details plus the new message are appended
+ * to the message as a dated follow-up. An exact repeat (double click) changes nothing and raises no extra notification.
+ */
+function mergeFollowUp(db, existing, data) {
+  const lines = [];
+  const differs = (a, b) => b != null && String(a ?? '').trim().toLowerCase() !== String(b).trim().toLowerCase();
+  if (differs(existing.name, data.name)) lines.push(`Name given: ${data.name}`);
+  if (existing.email == null && data.email) { /* filled below */ } else if (data.email && differs(existing.email, data.email)) lines.push(`Email given: ${data.email}`);
+  if (existing.event_date != null && data.eventDate && differs(existing.event_date, data.eventDate)) lines.push(`Event date: ${data.eventDate}`);
+  if (existing.event_city != null && data.eventCity && differs(existing.event_city, data.eventCity)) lines.push(`Event city: ${data.eventCity}`);
+  if (existing.occasion != null && data.occasion && differs(existing.occasion, data.occasion)) lines.push(`Occasion: ${data.occasion}`);
+  if (data.message && !String(existing.message ?? '').includes(data.message)) lines.push(`Message: ${data.message}`);
+
+  const fills = {
+    email: existing.email == null ? data.email : null,
+    event_date: existing.event_date == null ? data.eventDate : null,
+    event_city: existing.event_city == null ? data.eventCity : null,
+    occasion: existing.occasion == null ? data.occasion : null,
+  };
+  const filled = Object.values(fills).some((v) => v != null);
+  if (!lines.length && !filled) return false; // exact repeat
+
+  let message = existing.message;
+  if (lines.length) {
+    const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
+    const addition = `${message ? '\n\n' : ''}--- Follow-up received ${stamp} UTC ---\n${lines.join('\n')}`;
+    message = `${message ?? ''}${addition}`.slice(0, MAX_MESSAGE_CHARS);
+  }
+  db.prepare(
+    `UPDATE enquiries SET message = ?, email = COALESCE(email, ?), event_date = COALESCE(event_date, ?), event_city = COALESCE(event_city, ?),
+       occasion = COALESCE(occasion, ?), updated_at = datetime('now') WHERE id = ?`,
+  ).run(message, fills.email, fills.event_date, fills.event_city, fills.occasion, existing.id);
+  notify(db, {
+    type: 'enquiry',
+    title: `Follow-up from ${existing.name}`,
+    body: `Added to enquiry ${existing.ref}`,
+    link: `/admin/enquiries?open=${existing.id}`,
+  });
+  return true;
+}
+
 export default async function publicRoutes(app) {
   const { db, cfg } = app;
 
@@ -92,33 +146,46 @@ export default async function publicRoutes(app) {
 
     const artist = data.artistId ? db.prepare(`SELECT id, public_id FROM artists WHERE public_id = ? AND status = 'active'`).get(data.artistId) : null;
 
-    // Double-submit protection: same phone + same artist within 10 minutes returns the existing enquiry.
-    const recent = db
-      .prepare(`SELECT ref FROM enquiries WHERE phone = ? AND artist_id IS ? AND created_at > datetime('now','-10 minutes') ORDER BY id DESC LIMIT 1`)
-      .get(data.phone, artist?.id ?? null);
-    if (recent) return { ok: true, ref: recent.ref };
-
-    const ref = generateEnquiryRef(db);
-    const info = db
-      .prepare(
-        `INSERT INTO enquiries(ref, artist_id, name, phone, email, event_date, event_city, occasion, message, page_url, ip_hash)
-         VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-      )
-      .run(ref, artist?.id ?? null, data.name, data.phone, data.email, data.eventDate, data.eventCity, data.occasion, data.message, data.pageUrl, hashIp(req.ip, cfg.ipSalt));
-    notify(db, {
-      type: 'enquiry',
-      title: `New enquiry from ${data.name}`,
-      body: [artist ? `Artist ${artist.public_id}` : 'General enquiry', data.occasion, data.eventCity, data.eventDate].filter(Boolean).join(' · '),
-      link: `/admin/enquiries?open=${info.lastInsertRowid}`,
-    });
+    const ipHash = hashIp(req.ip, cfg.ipSalt);
+    // The look-up and the write happen in one IMMEDIATE transaction, so simultaneous identical submissions cannot both insert.
+    const ref = db
+      .transaction(() => {
+        // Same phone + same artist within 10 minutes is a double-submit or a follow-up: keep ONE enquiry, but never drop what the visitor added.
+        const recent = db
+          .prepare(`SELECT id, ref, name, email, event_date, event_city, occasion, message FROM enquiries WHERE phone = ? AND artist_id IS ? AND created_at > datetime('now','-10 minutes') ORDER BY id DESC LIMIT 1`)
+          .get(data.phone, artist?.id ?? null);
+        if (recent) {
+          mergeFollowUp(db, recent, data);
+          return recent.ref;
+        }
+        const newRef = generateEnquiryRef(db);
+        const info = db
+          .prepare(
+            `INSERT INTO enquiries(ref, artist_id, name, phone, email, event_date, event_city, occasion, message, page_url, ip_hash)
+             VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+          )
+          .run(newRef, artist?.id ?? null, data.name, data.phone, data.email, data.eventDate, data.eventCity, data.occasion, data.message, data.pageUrl, ipHash);
+        notify(db, {
+          type: 'enquiry',
+          title: `New enquiry from ${data.name}`,
+          body: [artist ? `Artist ${artist.public_id}` : 'General enquiry', data.occasion, data.eventCity, data.eventDate].filter(Boolean).join(' · '),
+          link: `/admin/enquiries?open=${info.lastInsertRowid}`,
+        });
+        return newRef;
+      })
+      .immediate();
     return { ok: true, ref };
   });
 
   // WhatsApp hand-off: logs the click, then sends the visitor to the My Artist number with the artist ID pre-filled.
   app.get('/go/wa', async (req, reply) => {
-    const id = String(req.query.a || '').toUpperCase();
-    const artist = /^MA-[A-Z0-9]{4,8}$/.test(id) ? db.prepare(`SELECT id, public_id FROM artists WHERE public_id = ?`).get(id) : null;
-    db.prepare('INSERT INTO wa_clicks(artist_id, ip_hash) VALUES(?,?)').run(artist?.id ?? null, hashIp(req.ip, cfg.ipSalt));
+    const asked = String(req.query.a || '').toUpperCase();
+    const artist = /^MA-[A-Z0-9]{4,8}$/.test(asked) ? db.prepare(`SELECT id, public_id FROM artists WHERE public_id = ? AND status = 'active'`).get(asked) : null;
+    // A click is a real GET by a visitor: not a HEAD probe (link-preview bots), and not a made-up or retired artist ID.
+    // A bare /go/wa (no artist asked for) is a legitimate generic click and is still counted.
+    if (req.method !== 'HEAD' && (artist || !asked)) {
+      db.prepare('INSERT INTO wa_clicks(artist_id, ip_hash) VALUES(?,?)').run(artist?.id ?? null, hashIp(req.ip, cfg.ipSalt));
+    }
     const number = (getSetting(db, 'whatsapp_number') || cfg.waNumber).replace(/\D/g, '');
     const text = artist
       ? `Hi myartist team, could you please share the details of the artist with ID ${artist.public_id}? (from myartist.in)`

@@ -1,12 +1,15 @@
 'use client';
-import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { cloneElement, createContext, isValidElement, useCallback, useContext, useEffect, useId, useRef, useState } from 'react';
 import { CloseIcon } from '@/lib/icons';
 
 export type AdminCtx = {
   admin: { id: number; name: string; email: string };
   toast: (message: string, isError?: boolean) => void;
   badges: { enquiries: number; reviews: number };
-  refreshBadges: () => void;
+  refreshBadges: () => Promise<void>;
+  /** Latest /dashboard and /notifications responses (null until the first load finishes). One shared request feeds the badges, the bell and the Dashboard page. */
+  dashboard: any | null;
+  notes: { unread: number; notifications: any[] };
 };
 export const AdminContext = createContext<AdminCtx>(null as any);
 export const useAdmin = () => useContext(AdminContext);
@@ -65,7 +68,7 @@ export function useLoad<T>(fn: () => Promise<T>, deps: any[]) {
   return { data, error, loading, reload: run, setData };
 }
 
-export function Drawer({ onClose, title, children }: { onClose: () => void; title: string; children: React.ReactNode }) {
+export function Drawer({ onClose, title, badge, children }: { onClose: () => void; title: string; badge?: React.ReactNode; children: React.ReactNode }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
     document.addEventListener('keydown', onKey);
@@ -74,21 +77,25 @@ export function Drawer({ onClose, title, children }: { onClose: () => void; titl
   return (
     <div className="drawer" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="drawer__panel" role="dialog" aria-modal="true" aria-label={title}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-          <h2 className="display" style={{ fontSize: 22 }}>{title}</h2>
+        <div className="drawer__head">
+          <h2 className="display">{title}{badge}</h2>
           <button className="icon-btn" aria-label="Close" onClick={onClose}><CloseIcon /></button>
         </div>
-        {children}
+        <div className="drawer__body">{children}</div>
       </div>
     </div>
   );
 }
 
-export function Field({ label, hint, children, span2 }: { label: string; hint?: string; children: React.ReactNode; span2?: boolean }) {
+export function Field({ label, hint, children, span2, required }: { label: string; hint?: string; children: React.ReactNode; span2?: boolean; required?: boolean }) {
+  const uid = useId();
+  // Link the label to a lone input/select/textarea so clicking the label focuses it and screen readers announce it.
+  const single: any = isValidElement(children) && typeof (children as any).type === 'string' && ['input', 'select', 'textarea'].includes((children as any).type) ? children : null;
+  const id = single ? single.props.id || uid : undefined;
   return (
     <div className={`field${span2 ? ' span-2' : ''}`}>
-      <label>{label}</label>
-      {children}
+      <label htmlFor={id}>{label}{required && <span className="req" aria-hidden="true">*</span>}</label>
+      {single ? cloneElement(single, { id }) : children}
       {hint && <span className="hint">{hint}</span>}
     </div>
   );
@@ -169,4 +176,55 @@ export function CopyBox({ value }: { value: string }) {
       <button className="btn btn--outline" type="button" onClick={async () => { try { await navigator.clipboard.writeText(value); setCopied(true); setTimeout(() => setCopied(false), 1800); } catch { /* select manually */ } }}>{copied ? 'Copied' : 'Copy'}</button>
     </div>
   );
+}
+
+/** Placeholder rows shown while a list loads (keeps the layout steady instead of a bare "Loading…"). */
+export function SkeletonRows({ rows = 6, cols = 5 }: { rows?: number; cols?: number }) {
+  return (
+    <>
+      {Array.from({ length: rows }).map((_, r) => (
+        <tr key={r} className="sk-row" aria-hidden="true">
+          {Array.from({ length: cols }).map((__, c) => <td key={c}><span className="sk" style={{ width: `${50 + ((r * 7 + c * 13) % 40)}%` }} /></td>)}
+        </tr>
+      ))}
+    </>
+  );
+}
+export function SkeletonBlock({ lines = 3 }: { lines?: number }) {
+  return <div className="sk-block" role="status" aria-label="Loading">{Array.from({ length: lines }).map((_, i) => <span key={i} className="sk" style={{ width: `${95 - i * 14}%` }} />)}</div>;
+}
+
+/** A friendly empty state: icon, one line of what is missing, and an optional next step. */
+export function Empty({ icon, title, hint, children }: { icon?: React.ReactNode; title: string; hint?: string; children?: React.ReactNode }) {
+  return (
+    <div className="adm-empty">
+      {icon && <span className="adm-empty__icon">{icon}</span>}
+      <strong>{title}</strong>
+      {hint && <p>{hint}</p>}
+      {children && <div className="adm-empty__act">{children}</div>}
+    </div>
+  );
+}
+
+/** Load failure with a retry. Never shown alongside stale data as if it were current. */
+export function ErrorBox({ message, onRetry }: { message: string; onRetry?: () => void }) {
+  return (
+    <div className="adm-error" role="alert">
+      <span>{message || 'Something went wrong.'}</span>
+      {onRetry && <button type="button" className="btn btn--outline btn--sm" onClick={onRetry}>Try again</button>}
+    </div>
+  );
+}
+
+/** Runs an async action once at a time: a second click while one is in flight is ignored, and `busy` drives the disabled/"Saving…" state. */
+export function useGuard() {
+  const [busy, setBusy] = useState(false);
+  const lock = useRef(false);
+  const run = useCallback(async <T,>(fn: () => Promise<T>): Promise<T | undefined> => {
+    if (lock.current) return undefined;
+    lock.current = true;
+    setBusy(true);
+    try { return await fn(); } finally { lock.current = false; setBusy(false); }
+  }, []);
+  return [busy, run] as const;
 }

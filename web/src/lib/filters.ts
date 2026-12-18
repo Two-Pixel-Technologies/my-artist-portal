@@ -62,9 +62,10 @@ export function toApiQuery(f: Filters, extra: Record<string, string> = {}) {
 /** Browser URL: a single category and/or a city become path segments (crawlable landing pages). */
 export function toUrl(f: Filters) {
   const p = new URLSearchParams();
-  let path = '/artists';
+  // The unfiltered list lives at `/`; a single category and/or a city become `/artists/...` landing pages.
+  let path = '/';
   const single = f.category.length === 1;
-  if (single || f.city) path += `/${single ? f.category[0] : 'all'}`;
+  if (single || f.city) path = `/artists/${single ? f.category[0] : 'all'}`;
   if (f.city) path += `/${f.city}`;
   if (f.category.length > 1) p.set('category', f.category.join(','));
   extras(f, p);

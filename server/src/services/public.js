@@ -130,13 +130,20 @@ LEFT JOIN (
 ) rs ON rs.artist_id = a.id`;
 
 const ORDER = (sort, minReviews) => {
+  const n = Number(minReviews);
   switch (sort) {
-    case 'experience': return 'a.years_experience DESC, a.id';
-    case 'events': return 'a.events_done DESC, a.id';
+    // Ties are broken by something real and always end in a.id, so paging never repeats or skips an artist.
+    case 'experience': return 'a.years_experience DESC, a.events_done DESC, a.id';
+    case 'events': return 'a.events_done DESC, a.years_experience DESC, a.id';
     case 'new': return 'a.created_at DESC, a.id DESC';
-    default:
-      // featured first, then artists with enough reviews by rating, then the rest by experience
-      return `a.featured DESC, (COALESCE(rs.review_count,0) >= ${Number(minReviews)}) DESC, rs.avg_rating DESC, rs.review_count DESC, a.years_experience DESC, a.id`;
+    default: {
+      // Top rated = the rating the visitor actually sees: artists with enough approved reviews first, ordered by
+      // the rating rounded to one decimal (so 4.9 always precedes 4.8), then by number of reviews (more evidence first),
+      // then the unrounded average. Artists whose rating is not shown yet (fewer than the minimum review count) come
+      // after all rated artists, most reviewed first. "Featured" only breaks remaining ties; it no longer outranks a rating.
+      const rated = `(COALESCE(rs.review_count,0) >= ${n})`;
+      return `${rated} DESC, CASE WHEN ${rated} THEN ROUND(rs.avg_rating, 1) END DESC, COALESCE(rs.review_count,0) DESC, CASE WHEN ${rated} THEN rs.avg_rating END DESC, a.featured DESC, a.years_experience DESC, a.id`;
+    }
   }
 };
 

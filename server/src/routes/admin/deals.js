@@ -2,11 +2,22 @@ import { z } from 'zod';
 import { audit, getSetting } from '../../db.js';
 import { badRequest, conflict, notFound } from '../../errors.js';
 import { OCCASIONS } from '../../config.js';
+import { bookingDateProblem } from '../../dates.js';
 import { normalizePhone, randomToken, sha256 } from '../../security.js';
 
 const str = (max) => z.string().trim().max(max).nullish().transform((v) => v || null);
 const money = z.number().int().min(0).max(1_000_000_000).nullish().transform((v) => v ?? null);
-const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullish().transform((v) => v || null);
+const date = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, 'Use a valid date')
+  .nullish()
+  .transform((v) => v || null)
+  .superRefine((v, ctx) => {
+    const problem = v ? bookingDateProblem(v) : null;
+    if (problem) ctx.addIssue({ code: 'custom', message: problem });
+  });
+const COMMISSION_ERROR = 'Commission cannot be more than the booking amount.';
+const commissionTooHigh = (amount, commission) => amount != null && commission != null && commission > amount;
 const idOf = (req, key = 'id') => {
   const n = Number(req.params[key]);
   if (!Number.isInteger(n) || n <= 0) throw notFound();
@@ -24,7 +35,7 @@ const bookingInput = z.object({
   commissionAmount: money,
   notes: str(1000),
   enquiryId: z.number().int().positive().nullish().transform((v) => v ?? null),
-});
+}).refine((b) => !commissionTooHigh(b.amount, b.commissionAmount), { message: COMMISSION_ERROR, path: ['commissionAmount'] });
 
 const REVIEW_STATE_SQL = `
   CASE
@@ -110,6 +121,7 @@ export default async function dealsRoutes(app) {
   /* ------------------------------ bookings ------------------------------ */
   const createBooking = (input, adminId) => {
     if (!db.prepare('SELECT 1 FROM artists WHERE id = ?').get(input.artistId)) throw badRequest('Choose an artist');
+    if (input.enquiryId != null && !db.prepare('SELECT 1 FROM enquiries WHERE id = ?').get(input.enquiryId)) throw badRequest('That enquiry does not exist');
     const info = db
       .prepare(
         `INSERT INTO bookings(artist_id, enquiry_id, client_name, client_phone, event_date, event_city, occasion, amount, commission_amount, notes, created_by)
@@ -132,6 +144,7 @@ export default async function dealsRoutes(app) {
     const extra = z
       .object({ artistId: z.number().int().positive().optional(), amount: money, commissionAmount: money, notes: str(1000) })
       .parse(req.body ?? {});
+    if (commissionTooHigh(extra.amount, extra.commissionAmount)) throw badRequest(COMMISSION_ERROR);
     const artistId = extra.artistId ?? e.artist_id;
     if (!artistId) throw badRequest('Pick the artist for this booking');
     const id = db.transaction(() => {
@@ -185,6 +198,12 @@ export default async function dealsRoutes(app) {
         notes: str(1000).optional(),
       })
       .parse(req.body);
+    const cur = db.prepare('SELECT amount, commission_amount FROM bookings WHERE id = ?').get(id);
+    if (!cur) throw notFound('Booking not found');
+    const amount = b.amount !== undefined ? b.amount : cur.amount;
+    const commission = b.commissionAmount !== undefined ? b.commissionAmount : cur.commission_amount;
+    // only judge the money when it is being changed, so legacy rows can still have their status updated
+    if ((b.amount !== undefined || b.commissionAmount !== undefined) && commissionTooHigh(amount, commission)) throw badRequest(COMMISSION_ERROR);
     const map = { status: 'status', amount: 'amount', commissionAmount: 'commission_amount', eventDate: 'event_date', eventCity: 'event_city', notes: 'notes' };
     const sets = [];
     const vals = [];

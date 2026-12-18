@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { adminApi, ApiError, request } from '@/lib/client';
 import type { Artist } from '@/lib/api';
 import ArtistCard from '../ArtistCard';
-import { Field, MultiPick, Pill, TagInput, useAdmin, useLoad } from './ui';
+import { ErrorBox, Field, MultiPick, Pill, SkeletonBlock, TagInput, useAdmin, useGuard, useLoad } from './ui';
 
 const OCCASIONS = ['Wedding', 'Corporate', 'Birthday', 'College fest', 'Religious', 'Cultural', 'Private party'];
 const GROUPS = ['Solo', 'Duo', 'Band', 'Troupe', 'Other'];
@@ -57,11 +57,13 @@ function fromArtist(a: any): F {
 export default function ArtistForm({ id }: { id?: number }) {
   const router = useRouter();
   const { toast } = useAdmin();
-  const { data: catalog } = useLoad(() => adminApi.get('/catalog'), []);
-  const { data: loaded, reload } = useLoad(() => (id ? adminApi.get(`/artists/${id}`) : Promise.resolve(null)), [id]);
+  const { data: catalog, error: catErr, reload: reloadCatalog } = useLoad(() => adminApi.get('/catalog'), []);
+  const { data: loaded, error: loadErr, reload } = useLoad(() => (id ? adminApi.get(`/artists/${id}`) : Promise.resolve(null)), [id]);
   const [f, setF] = useState<F>(blank);
   const [ready, setReady] = useState(!id);
   const [busy, setBusy] = useState(false);
+  const [uploading, uploadGuard] = useGuard();
+  const [acting, actGuard] = useGuard();
   const [err, setErr] = useState<{ message: string; field?: string } | null>(null);
   const [photoBust, setPhotoBust] = useState(0);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -70,7 +72,8 @@ export default function ArtistForm({ id }: { id?: number }) {
   useEffect(() => { if (loaded) { setF(fromArtist(loaded.artist)); setReady(true); } }, [loaded]);
   const artist = loaded?.artist;
 
-  if (!catalog || !ready) return <p className="muted">Loading…</p>;
+  if (catErr || loadErr) return <ErrorBox message={`Could not load this form. ${catErr || loadErr}`} onRetry={() => { reloadCatalog(); reload(); }} />;
+  if (!catalog || !ready) return <><div className="adm-title"><h1>{id ? 'Artist' : 'Add artist'}</h1></div><section className="panel"><SkeletonBlock lines={6} /></section></>;
   const cats: any[] = catalog.categories;
   const cities: any[] = catalog.cities;
   const cityOpts = cities.map((c) => ({ id: c.id, label: `${c.name}, ${c.state}` }));
@@ -82,8 +85,10 @@ export default function ArtistForm({ id }: { id?: number }) {
 
   async function save(e: React.FormEvent) {
     e.preventDefault();
-    setBusy(true);
+    if (busy) return;
     setErr(null);
+    if (!f.categoryIds.length) { setErr({ message: 'Choose at least one category.' }); window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+    setBusy(true);
     try {
       const body = toPayload(f);
       const res = id ? await adminApi.put(`/artists/${id}`, body) : await adminApi.post('/artists', body);
@@ -97,20 +102,25 @@ export default function ArtistForm({ id }: { id?: number }) {
     } finally { setBusy(false); }
   }
 
-  async function upload(file: File) {
+  const upload = (file: File) => uploadGuard(async () => {
+    if (!/^image\//.test(file.type)) return toast('Please choose an image file (JPG, PNG or WebP).', true);
+    if (file.size > 10 * 1024 * 1024) return toast('That image is over 10 MB. Please choose a smaller one.', true);
     const fd = new FormData();
     fd.append('file', file);
     try { await request('POST', `/api/admin/artists/${id}/photo`, fd); setPhotoBust(Date.now()); reload(); toast('Photo updated'); }
     catch (e2: any) { toast(e2.message || 'Upload failed', true); }
-  }
-  async function removePhoto() {
+  });
+  const removePhoto = () => actGuard(async () => {
     if (!confirm('Remove this photo?')) return;
-    await adminApi.del(`/artists/${id}/photo`); setPhotoBust(Date.now()); reload();
-  }
-  async function archive() {
+    try { await adminApi.del(`/artists/${id}/photo`); setPhotoBust(Date.now()); reload(); toast('Photo removed'); } catch (e2: any) { toast(e2.message || 'Could not remove the photo', true); }
+  });
+  const archive = () => actGuard(async () => {
     if (!confirm('Archive this artist? They disappear from the public site; bookings and reviews are kept.')) return;
-    await adminApi.del(`/artists/${id}`); toast('Archived'); router.replace('/admin/artists');
-  }
+    try { await adminApi.del(`/artists/${id}`); toast('Archived'); router.replace('/admin/artists'); } catch (e2: any) { toast(e2.message || 'Could not archive', true); }
+  });
+  const reactivate = () => actGuard(async () => {
+    try { await adminApi.put(`/artists/${id}`, toPayload({ ...f, status: 'active' })); toast('Artist reactivated'); reload(); } catch (e2: any) { setErr({ message: e2.message || 'Could not reactivate' }); window.scrollTo({ top: 0, behavior: 'smooth' }); }
+  });
 
   const primaryName = cats.find((c) => c.id === f.primaryCategoryId)?.name || null;
   const city = cities.find((c) => c.id === f.cityId);
@@ -128,9 +138,10 @@ export default function ArtistForm({ id }: { id?: number }) {
   return (
     <form onSubmit={save}>
       <div className="adm-title">
-        <h1>{id ? (f.stageName || f.fullName) : 'Add artist'} {artist && <span className="mono" style={{ fontSize: 14, color: 'var(--orange-2)', marginLeft: 8 }}>{artist.publicId}</span>} {artist && <Pill s={artist.status} />}</h1>
+        <h1>{id ? (f.stageName || f.fullName) : 'Add artist'} {artist && <span className="mono" style={{ fontSize: 14, color: 'var(--orange-2)' }}>{artist.publicId}</span>} {artist && <Pill s={artist.status} />}</h1>
         <div className="adm-actions">
-          {id && <button type="button" className="btn btn--outline btn--sm btn--danger" onClick={archive}>Archive</button>}
+          {id && artist?.status === 'archived' && <button type="button" className="btn btn--outline btn--sm" onClick={reactivate} disabled={acting}>Reactivate</button>}
+          {id && artist?.status !== 'archived' && <button type="button" className="btn btn--outline btn--sm btn--danger" onClick={archive} disabled={acting}>Archive</button>}
           <button type="button" className="btn btn--outline btn--sm" onClick={() => router.push('/admin/artists')}>Back</button>
           <button className="btn btn--primary btn--sm" disabled={busy}>{busy ? 'Saving…' : 'Save artist'}</button>
         </div>
@@ -142,11 +153,11 @@ export default function ArtistForm({ id }: { id?: number }) {
         <div style={{ display: 'grid', gap: 16, alignContent: 'start' }}>
 
           <section className="panel">
-            <h2>Identity &amp; contact <span className="muted" style={{ fontWeight: 400 }}>· private, never shown to visitors</span></h2>
+            <h2><span>Identity &amp; contact <span className="badge-private">Private</span></span><span className="sec-note">Never shown to visitors</span></h2>
             <div className="form-grid">
-              <Field label="Full name *"><input className="input" required value={f.fullName} onChange={(e) => set('fullName', e.target.value)} /></Field>
+              <Field label="Full name" required><input className="input" required value={f.fullName} onChange={(e) => set('fullName', e.target.value)} /></Field>
               <Field label="Stage / brand name"><input className="input" value={f.stageName} onChange={(e) => set('stageName', e.target.value)} /></Field>
-              <Field label="Mobile *" hint="Unique. Also used to detect duplicates on import."><input className={`input${bad('phone')}`} inputMode="tel" required value={f.phone} onChange={(e) => set('phone', e.target.value)} /></Field>
+              <Field label="Mobile" required hint="Unique. Also used to detect duplicates on import."><input className={`input${bad('phone')}`} inputMode="tel" required placeholder="10-digit mobile, e.g. 98765 43210" value={f.phone} onChange={(e) => set('phone', e.target.value)} /></Field>
               <Field label="Alternate phone"><input className="input" value={f.altPhone} onChange={(e) => set('altPhone', e.target.value)} /></Field>
               <Field label="Email"><input className="input" type="email" value={f.email} onChange={(e) => set('email', e.target.value)} /></Field>
               <Field label="Gender"><select className="select" value={f.gender} onChange={(e) => set('gender', e.target.value)}><option value="">Not set</option><option value="female">Female</option><option value="male">Male</option><option value="other">Other</option></select></Field>
@@ -157,7 +168,7 @@ export default function ArtistForm({ id }: { id?: number }) {
           </section>
 
           <section className="panel">
-            <h2>Public profile <span className="muted" style={{ fontWeight: 400 }}>· visitors see only this</span></h2>
+            <h2><span>Public profile <span className="badge-public">Public</span></span><span className="sec-note">Visitors see only this</span></h2>
             <div className="warn" style={{ marginBottom: 14 }}>Keep it anonymous. No names, phone numbers, @handles or links. The server rejects text that includes any of these.</div>
             <div className="form-grid">
               <Field label="Headline" hint='One line, e.g. "Bollywood & Gujarati wedding vocalist"' span2><input className={`input${bad('headline')}`} maxLength={140} value={f.headline} onChange={(e) => set('headline', e.target.value)} /></Field>
@@ -169,7 +180,7 @@ export default function ArtistForm({ id }: { id?: number }) {
           <section className="panel">
             <h2>Categories, languages &amp; occasions</h2>
             <div className="form-grid">
-              <Field label="Categories *" hint="Pick all that apply, then choose the primary one" span2>
+              <Field label="Categories" required hint="Pick all that apply, then choose the primary one" span2>
                 <div className="chips">{cats.map((c) => <button type="button" key={c.id} className="chip chip--sm" aria-pressed={f.categoryIds.includes(c.id)} onClick={() => toggleCat(c.id)}>{c.name}</button>)}</div>
               </Field>
               {f.categoryIds.length > 1 && (
@@ -202,7 +213,7 @@ export default function ArtistForm({ id }: { id?: number }) {
           </section>
 
           <section className="panel">
-            <h2>Commercials &amp; logistics <span className="muted" style={{ fontWeight: 400 }}>· private</span></h2>
+            <h2><span>Commercials &amp; logistics <span className="badge-private">Private</span></span></h2>
             <div className="form-grid">
               <Field label="Price from (₹)"><input className="input" inputMode="numeric" value={f.priceMin} onChange={(e) => set('priceMin', e.target.value.replace(/\D/g, ''))} /></Field>
               <Field label="Price up to (₹)"><input className="input" inputMode="numeric" value={f.priceMax} onChange={(e) => set('priceMax', e.target.value.replace(/\D/g, ''))} /></Field>
@@ -214,7 +225,7 @@ export default function ArtistForm({ id }: { id?: number }) {
           </section>
 
           <section className="panel">
-            <h2>Portfolio links <span className="muted" style={{ fontWeight: 400 }}>· private, to share on WhatsApp</span></h2>
+            <h2><span>Portfolio links <span className="badge-private">Private</span></span><span className="sec-note">To share on WhatsApp</span></h2>
             <div style={{ display: 'grid', gap: 10 }}>
               {f.links.map((l, i) => (
                 <div key={i} style={{ display: 'flex', gap: 8 }}>
@@ -256,8 +267,8 @@ export default function ArtistForm({ id }: { id?: number }) {
                 </div>
                 <input ref={fileRef} type="file" accept="image/*" hidden onChange={(e) => { const file = e.target.files?.[0]; if (file) upload(file); e.target.value = ''; }} />
                 <div style={{ display: 'flex', gap: 8 }}>
-                  <button type="button" className="btn btn--outline btn--sm" onClick={() => fileRef.current?.click()}>{artist?.hasPhoto ? 'Replace photo' : 'Upload photo'}</button>
-                  {artist?.hasPhoto && <button type="button" className="btn btn--outline btn--sm btn--danger" onClick={removePhoto}>Remove</button>}
+                  <button type="button" className="btn btn--outline btn--sm" onClick={() => fileRef.current?.click()} disabled={uploading}>{uploading ? 'Uploading…' : artist?.hasPhoto ? 'Replace photo' : 'Upload photo'}</button>
+                  {artist?.hasPhoto && <button type="button" className="btn btn--outline btn--sm btn--danger" onClick={removePhoto} disabled={acting || uploading}>Remove</button>}
                 </div>
                 <p className="form-note">The blurred version is generated on the server. The original never reaches the public site.</p>
               </div>
@@ -268,6 +279,10 @@ export default function ArtistForm({ id }: { id?: number }) {
             <div style={{ pointerEvents: 'none' }} aria-hidden="true"><ArtistCard artist={preview} onEnquire={() => {}} /></div>
           </section>
         </aside>
+      </div>
+      <div className="form-actions-bar">
+        <button type="button" className="btn btn--outline" onClick={() => router.push('/admin/artists')}>Cancel</button>
+        <button className="btn btn--primary" disabled={busy}>{busy ? 'Saving…' : id ? 'Save changes' : 'Create artist'}</button>
       </div>
       <style>{`@media (min-width: 1100px){ .artist-grid{ grid-template-columns: minmax(0,1fr) 380px !important; align-items:start } .artist-side{ position: sticky; top: 76px } }`}</style>
     </form>

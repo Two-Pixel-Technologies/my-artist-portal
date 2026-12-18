@@ -7,6 +7,7 @@ import { ZodError } from 'zod';
 import { config } from './config.js';
 import { openDb } from './db.js';
 import { HttpError } from './errors.js';
+import { withRedaction } from './logging.js';
 import { seedCatalog } from './services/catalog.js';
 import adminRoutes from './routes/admin/index.js';
 import publicRoutes from './routes/public.js';
@@ -16,7 +17,7 @@ export async function buildApp(overrides = {}) {
   const db = openDb(cfg.dbFile || path.join(cfg.dataDir, 'myartist.db'));
   seedCatalog(db);
 
-  const app = Fastify({ logger: cfg.logger, trustProxy: cfg.trustProxy, bodyLimit: 1_000_000 });
+  const app = Fastify({ logger: withRedaction(cfg.logger), trustProxy: cfg.trustProxy, bodyLimit: 1_000_000 });
   app.decorate('db', db);
   app.decorate('cfg', cfg);
 

@@ -22,7 +22,8 @@ export async function request<T = any>(method: string, url: string, body?: unkno
   const type = res.headers.get('content-type') || '';
   if (type.includes('application/json')) data = await res.json().catch(() => null);
   if (!res.ok) {
-    if (res.status === 401 && url.startsWith('/api/admin') && !url.includes('/auth/login') && typeof window !== 'undefined') {
+    // A 401 from an ordinary admin call means the session ended. The /auth/ endpoints answer 401 for their own reasons (wrong password, wrong current password) and report them to the caller instead.
+    if (res.status === 401 && url.startsWith('/api/admin') && !url.includes('/auth/') && typeof window !== 'undefined') {
       window.location.href = '/admin/login';
     }
     throw new ApiError(res.status, data?.error || `Request failed (${res.status})`, data);

@@ -1,15 +1,43 @@
 'use client';
 import { useEffect, useRef } from 'react';
 
+// One shared scroll lock, so overlapping or rapidly re-opened overlays can never unlock the page early or leave it locked.
+let locks = 0;
+let saved: { y: number; overflow: string; paddingRight: string } | null = null;
+
+function lockScroll() {
+  if (locks++ > 0) return;
+  const root = document.documentElement;
+  const y = window.scrollY;
+  // Hiding the page scrollbar widens the viewport. Reserve exactly that width so nothing (content, sticky header, fixed glow) moves.
+  const gutter = window.innerWidth - root.clientWidth;
+  saved = { y, overflow: root.style.overflow, paddingRight: root.style.paddingRight };
+  if (gutter > 0) {
+    root.style.paddingRight = `${gutter}px`;
+    root.style.setProperty('--sb-gutter', `${gutter}px`);
+  }
+  root.style.overflow = 'hidden';
+}
+
+function unlockScroll() {
+  if (--locks > 0 || !saved) return;
+  const root = document.documentElement;
+  const { y, overflow, paddingRight } = saved;
+  saved = null;
+  root.style.overflow = overflow;
+  root.style.paddingRight = paddingRight;
+  root.style.removeProperty('--sb-gutter');
+  if (window.scrollY !== y) window.scrollTo({ top: y, behavior: 'instant' as ScrollBehavior });
+}
+
 /** Bottom sheet on phones, centred dialog on larger screens. Traps focus, closes on Esc / backdrop. */
 export default function Sheet({ onClose, children, wide, label }: { onClose: () => void; children: React.ReactNode; wide?: boolean; label: string }) {
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const prev = document.activeElement as HTMLElement | null;
-    const { overflow } = document.body.style;
-    document.body.style.overflow = 'hidden';
-    ref.current?.focus();
+    lockScroll();
+    ref.current?.focus({ preventScroll: true });
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
       if (e.key !== 'Tab' || !ref.current) return;
@@ -23,8 +51,8 @@ export default function Sheet({ onClose, children, wide, label }: { onClose: () 
     document.addEventListener('keydown', onKey);
     return () => {
       document.removeEventListener('keydown', onKey);
-      document.body.style.overflow = overflow;
-      prev?.focus?.();
+      unlockScroll();
+      prev?.focus?.({ preventScroll: true });
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

@@ -12,6 +12,10 @@ const config = {
       { source: '/go/:path*', destination: `${API}/go/:path*` },
     ];
   },
+  // The unfiltered artist list lives at `/`. Category/city landing pages (`/artists/<category>/<city>`) are unaffected.
+  async redirects() {
+    return [{ source: '/artists', destination: '/', permanent: true }];
+  },
   async headers() {
     const security = [
       { key: 'X-Content-Type-Options', value: 'nosniff' },

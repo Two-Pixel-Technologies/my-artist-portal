@@ -6,8 +6,7 @@ export const dynamic = 'force-dynamic';
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const now = new Date();
   const entries: MetadataRoute.Sitemap = [
-    { url: `${SITE_URL}/`, lastModified: now, priority: 1 },
-    { url: `${SITE_URL}/artists`, lastModified: now, changeFrequency: 'daily', priority: 0.9 },
+    { url: `${SITE_URL}/`, lastModified: now, changeFrequency: 'daily', priority: 1 },
     ...['privacy-policy', 'terms-and-conditions', 'cancellation-refund'].map((s) => ({ url: `${SITE_URL}/legal/${s}`, lastModified: now, priority: 0.2 })),
   ];
   try {

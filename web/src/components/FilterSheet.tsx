@@ -46,7 +46,8 @@ function toggle<T>(arr: T[], v: T) {
   return arr.includes(v) ? arr.filter((x) => x !== v) : [...arr, v];
 }
 
-export default function FilterSheet({ facets, filters, startAt, onApply, onClose }: {
+export default function FilterSheet({ facets, filters, total, startAt, onApply, onClose }: {
+  total?: number;
   facets: Facets;
   filters: Filters;
   startAt: PickerKey | null;
@@ -55,11 +56,14 @@ export default function FilterSheet({ facets, filters, startAt, onApply, onClose
 }) {
   const [draft, setDraft] = useState<Filters>(filters);
   const [view, setView] = useState<PickerKey | null>(startAt);
-  const [count, setCount] = useState<number | null>(null);
+  const [count, setCount] = useState<number | null>(total ?? null);
   const [cityQuery, setCityQuery] = useState('');
 
   // live result count for the button
+  const baseQuery = toApiQuery(filters, { limit: '1' });
   useEffect(() => {
+    // an untouched draft equals what the page already shows: reuse its total instead of asking the API again
+    if (total != null && toApiQuery(draft, { limit: '1' }) === baseQuery) { setCount(total); return; }
     const ctl = new AbortController();
     const t = setTimeout(async () => {
       try {
