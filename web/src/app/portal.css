@@ -62,39 +62,62 @@
 }
 .portal .input--phone > input:focus-visible { outline: 0; }
 
-/* ---------- header ---------- */
+/* ---------- header ----------
+   One layout contract with the main website's navbar (style.css), so moving between the two never shifts anything:
+   - three grid zones: logo pinned left, links exactly centred, buttons pinned right (nothing depends on text width);
+   - the same side inset on every portal route (24 / 40 / 64px, wider screens open up) independent of page content;
+   - fixed button and wordmark widths, plus a metric-matched fallback font so a late font swap cannot resize them;
+   - same heights as the main bar: 64px phones, 84px tablets, 76px from 980px; links appear from 900px;
+   - a permanent scrollbar so routes that are shorter than the screen do not change the viewport width. */
+html:has(.portal) { overflow-y: scroll; }
+@font-face { font-family: 'Inter Fallback'; src: local('Arial'), local('ArialMT'); font-weight: 100 500; size-adjust: 106.8%; }
+@font-face { font-family: 'Inter Fallback'; src: local('Arial Bold'), local('Arial-BoldMT'); font-weight: 600; size-adjust: 101.4%; }
+@font-face { font-family: 'Inter Fallback'; src: local('Arial Bold'), local('Arial-BoldMT'); font-weight: 700 900; size-adjust: 103.8%; }
+
 .portal .site-header {
+  --hdr-pad: 24px;
+  --hdr-max: 1280px;
+  --hdr-h: 64px;
   background: rgba(12, 8, 27, 0.94);
   -webkit-backdrop-filter: blur(14px);
   backdrop-filter: blur(14px);
   border-bottom: 1px solid rgba(255, 255, 255, 0.1);
 }
-.portal .site-header__inner {
-  height: 64px;
+.portal .site-header, .portal .site-header * { font-family: 'Inter Variable', 'Inter Fallback', -apple-system, BlinkMacSystemFont, sans-serif; }
+.portal .site-header .container.site-header__inner {
+  max-width: var(--hdr-max);
+  padding-inline: var(--hdr-pad);
+  height: calc(var(--hdr-h) - 1px); /* the 1px bottom border brings the bar to exactly the main site's height */
   display: grid;
-  grid-template-columns: auto 1fr auto;
+  grid-template-columns: 1fr auto;
   align-items: center;
-  gap: 24px;
+  column-gap: 8px;
 }
-.portal .site-header__logo { display: inline-flex; }
-.portal .logo img { width: 30px; height: 30px; }
+@media (min-width: 640px) { .portal .site-header { --hdr-pad: 40px; } }
+@media (min-width: 1024px) { .portal .site-header { --hdr-pad: 64px; } }
+@media (min-width: 1440px) { .portal .site-header { --hdr-pad: 40px; --hdr-max: 1420px; } }
+@media (min-width: 1600px) { .portal .site-header { --hdr-pad: 48px; --hdr-max: 1520px; } }
+@media (min-width: 1920px) { .portal .site-header { --hdr-pad: 52px; --hdr-max: 1580px; } }
 
-/* Desktop navigation: About / Need Artists / For Artists / Contact, centred. Not linked yet. */
-.portal .nav { display: none; justify-self: center; align-items: center; gap: 32px; }
-.portal .nav-item {
+.portal .site-header__logo { display: inline-flex; justify-self: start; flex-shrink: 0; }
+.portal .site-header .logo { gap: 8px; height: 28px; align-items: center; }
+.portal .site-header .logo img { width: 24px; height: 24px; }
+.portal .site-header .brand-name { font-size: 1.08rem; letter-spacing: -0.035em; width: 4.92em; }
+
+/* Desktop navigation: About / Need Artists / For Artists / Contact (links to the main website) */
+.portal .nav { display: none; align-items: center; gap: 32px; justify-self: center; }
+.portal .nav .nav-item {
   position: relative;
-  padding: 6px 0;
+  padding: 0; border-bottom: 0; /* the shared .nav a rule adds padding and a border */
   font-size: 0.9375rem;
   font-weight: 400;
   color: var(--muted);
-  cursor: default;
-  user-select: none;
   transition: color 0.2s;
 }
 .portal .nav-item::after {
   content: '';
   position: absolute;
-  left: 0; bottom: -4px;
+  left: 0; bottom: -8px;
   width: 0; height: 2px;
   border-radius: 99px;
   background: #a78bfa;
@@ -102,23 +125,34 @@
   transition: width 0.28s var(--p-ease);
 }
 .portal .nav-item:hover { color: var(--text); }
-.portal .nav-item:hover::after { width: 100%; }
+.portal .nav-item:hover::after, .portal .nav-item:focus-visible::after { width: 100%; }
+.portal .site-header__logo:focus-visible, .portal .nav-item:focus-visible, .portal .nav-pill:focus-visible, .portal .mobile-nav__item:focus-visible, .portal .menu-btn:focus-visible {
+  outline: 2px solid var(--p-focus);
+  outline-offset: 4px;
+  border-radius: 6px;
+}
+.portal .nav-pill:focus-visible { border-radius: 999px; }
 
-.portal .site-header__actions { display: none; align-items: center; gap: 12px; }
+/* Join Waitlist and View Artists: fixed size at every width, like the main site's buttons */
+.portal .site-header__actions { display: flex; align-items: center; gap: 6px; justify-self: end; }
 .portal .nav-pill {
+  box-sizing: border-box;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 40px;
-  padding: 0 20px;
+  flex: 0 0 auto;
+  width: 76px;
+  height: 32px;
+  padding: 0;
   border-radius: 999px;
-  border: 1.5px solid transparent;
-  font-size: 14px;
+  border: 1px solid transparent;
+  font-size: 0.65rem;
   font-weight: 600;
+  line-height: 1;
   white-space: nowrap;
-  transition: border-color 0.2s, color 0.2s, background-color 0.2s, box-shadow 0.2s;
+  transition: border-color 0.2s, color 0.2s, background-color 0.2s, box-shadow 0.2s; /* colour only: no movement or scaling */
 }
-.portal .nav-pill--outline { border-color: rgba(255, 255, 255, 0.16); color: var(--text); cursor: default; user-select: none; }
+.portal .nav-pill--outline { border-color: rgba(255, 255, 255, 0.16); color: var(--text); }
 .portal .nav-pill--outline:hover { border-color: var(--orange); color: var(--orange-2); }
 .portal .nav-pill--active {
   color: var(--orange-2);
@@ -128,37 +162,49 @@
 }
 .portal .nav-pill--active:hover { background: rgba(245, 129, 31, 0.18); border-color: var(--orange); }
 
-.portal .menu-btn { display: inline-flex; border: 1px solid var(--p-line-2); width: 42px; height: 42px; justify-self: end; grid-column: 3; }
-.portal .menu-btn:hover { background: rgba(255, 255, 255, 0.06); border-color: rgba(245, 129, 31, 0.5); }
+/* Hamburger: same 34px, borderless control as the main site */
+.portal .menu-btn { display: inline-flex; width: 34px; height: 34px; border: 0; background: transparent; border-radius: 0; color: var(--text); }
+.portal .menu-btn:hover { background: transparent; border-color: transparent; color: var(--orange-2); }
 .portal .mobile-nav {
   position: absolute;
   top: 100%; left: 0; right: 0;
-  display: grid;
-  gap: 2px;
-  padding: 8px var(--p-pad) 14px;
-  background: #0c081b;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 24px;
+  padding: 24px var(--hdr-pad, 24px) 32px;
+  background: rgba(10, 10, 18, 0.98);
   border-bottom: 1px solid var(--p-line-2);
-  box-shadow: 0 24px 40px -20px rgba(0, 0, 0, 0.8);
   animation: portal-drop 0.2s var(--p-ease);
 }
-.portal .mobile-nav__item {
-  display: flex;
-  align-items: center;
-  min-height: 50px;
-  padding: 0 14px;
-  border-radius: 12px;
-  font-size: 16px;
-  font-weight: 500;
-  color: var(--text-2);
-  cursor: default;
-}
-.portal .mobile-nav__item.is-active { color: var(--orange-2); background: var(--p-orange-soft); box-shadow: inset 0 0 0 1px rgba(245, 129, 31, 0.4); cursor: pointer; margin-top: 6px; }
+.portal .site-header .mobile-nav { --hdr-pad: inherit; }
+.portal .mobile-nav .mobile-nav__item { padding: 0; border-bottom: 0; font-size: 0.9375rem; font-weight: 400; color: var(--muted); transition: color 0.2s; }
+.portal .mobile-nav__item:hover { color: var(--text); }
 @keyframes portal-drop { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
 
-@media (min-width: 1000px) {
-  .portal .site-header__inner { height: 72px; }
-  .portal .nav, .portal .site-header__actions { display: flex; }
+@media (max-width: 400px) {
+  .portal .site-header__actions { gap: 4px; }
+  .portal .nav-pill { width: 72px; }
+  .portal .menu-btn { width: 28px; }
+}
+@media (min-width: 641px) {
+  .portal .site-header { --hdr-h: 84px; }
+  .portal .site-header .logo { height: 32px; }
+  .portal .site-header .logo img { width: 28px; height: 28px; }
+  .portal .site-header .brand-name { font-size: 1.22rem; }
+  .portal .site-header__actions { gap: 24px; } /* same gap as the main site's button group */
+  .portal .nav-pill { width: 105px; height: 36px; font-size: 0.73rem; }
+}
+@media (min-width: 900px) {
+  .portal .site-header .container.site-header__inner { grid-template-columns: 1fr auto 1fr; column-gap: 32px; }
+  .portal .nav { display: flex; gap: 48px; }
   .portal .menu-btn, .portal .mobile-nav { display: none; }
+}
+@media (min-width: 980px) {
+  .portal .site-header { --hdr-h: 76px; }
+  .portal .nav { gap: 32px; }
+  .portal .nav .nav-item { font-size: 0.76rem; }
+  .portal .nav-pill { width: 96px; height: 32px; font-size: 0.68rem; }
 }
 
 /* ---------- page head ---------- */
@@ -606,3 +652,76 @@
 .portal .more__err { margin: 0; font-size: 13.5px; color: #f0a0a0; }
 .portal .grid { transition: opacity 0.18s ease; }
 .portal .btn:focus-visible, .portal .chip:focus-visible, .portal .rail__row:focus-visible, .portal .filter-btn:focus-visible, .portal .opt:focus-visible { outline: 2px solid var(--p-focus); outline-offset: 2px; }
+
+/* ---------- legal pages: the same look as the main website's policy pages ----------
+   The shell inset on these routes follows the main site's container (24 / 40 / 64px, wider screens open up),
+   so header, text and footer line up exactly like the main site's legal pages. Text styles are copied from
+   its .policy-page rules (rem sizes, Fraunces headings, muted body copy, orange links). */
+.portal:has(.policy-page) { --p-pad: 24px; --p-max: 1280px; }
+@media (min-width: 640px) { .portal:has(.policy-page) { --p-pad: 40px; } }
+@media (min-width: 1024px) { .portal:has(.policy-page) { --p-pad: 64px; } }
+@media (min-width: 1440px) { .portal:has(.policy-page) { --p-pad: 40px; --p-max: 1420px; } }
+@media (min-width: 1600px) { .portal:has(.policy-page) { --p-pad: 48px; --p-max: 1520px; } }
+@media (min-width: 1920px) { .portal:has(.policy-page) { --p-pad: 52px; --p-max: 1580px; } }
+
+.portal .legal { max-width: none; padding: 0; }
+.portal .policy-page { max-width: none; padding: 15px 0 80px; }
+@media (max-width: 1023px) { .portal .policy-page { padding-top: 33px; } }
+@media (min-width: 641px) and (max-width: 1023px) { .portal .policy-page { padding-top: 14px; } }
+.portal .policy-page__eyebrow {
+  color: var(--orange-2);
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 1.7px;
+  text-transform: uppercase;
+}
+.portal .policy-page h1 {
+  font-family: var(--font-display);
+  font-size: clamp(1.9rem, 4vw, 2.5rem);
+  font-weight: 500;
+  line-height: 1.55;
+  letter-spacing: -0.5px;
+  margin: 14px 0 8px;
+  color: var(--text);
+}
+.portal .policy-page h2 {
+  font-family: var(--font-display);
+  font-size: 1.3rem;
+  font-weight: 500;
+  line-height: 1.55;
+  margin: 34px 0 12px;
+  color: var(--text);
+}
+.portal .policy-page p {
+  color: var(--muted);
+  font-size: 0.92rem;
+  line-height: 1.7;
+  margin: 0 0 14px;
+}
+.portal .policy-page ul {
+  display: block;
+  margin: 0 0 14px;
+  padding-left: 20px;
+  list-style: disc;
+  color: var(--muted);
+  font-size: 0.92rem;
+  line-height: 1.7;
+}
+.portal .policy-page li { margin-bottom: 6px; color: inherit; }
+.portal .policy-page a { color: var(--orange-2); }
+.portal .policy-page a:hover { text-decoration: underline; }
+
+/* legal pages: footer spacing and type follow the main website footer */
+.portal:has(.policy-page) .site-footer { margin-top: 0; font-size: 0.75rem; }
+.portal:has(.policy-page) .site-footer__inner { padding-block: 24px; }
+.portal:has(.policy-page) .site-footer .brand-name { font-size: 0.875rem; }
+.portal:has(.policy-page) .site-footer__copy-sub { font-size: 0.68rem; }
+/* tablet: the main site stacks its footer in one centred column between 768 and 1024px */
+@media (min-width: 768px) and (max-width: 1024px) {
+  .portal:has(.policy-page) .site-footer__inner { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 18px; padding: 32px 48px; }
+  .portal:has(.policy-page) .site-footer__copy { align-items: center; text-align: center; }
+  .portal:has(.policy-page) .site-footer__links { gap: 14px 32px; }
+}
+
+/* required-field marker used by the enquiry form */
+.portal .req { color: var(--orange-2); font-weight: 600; }

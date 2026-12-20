@@ -1,8 +1,9 @@
 'use client';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { Artist } from '@/lib/api';
 import { CheckIcon, CloseIcon, LockIcon, WhatsAppIcon } from '@/lib/icons';
 import { request, ApiError } from '@/lib/client';
+import { NETWORK_ERROR, eventDateProblem, nameProblem, phoneProblem, todayIST } from '@/lib/validate';
 import Sheet from './Sheet';
 
 const OCCASIONS = ['Wedding', 'Corporate', 'Birthday', 'College fest', 'Religious', 'Cultural', 'Private party'];
@@ -14,21 +15,52 @@ export default function EnquireSheet({ artist, defaultCity, onClose }: { artist:
   const [formError, setFormError] = useState('');
   const [done, setDone] = useState<string | null>(null);
   const set = (k: string, v: any) => setForm((f) => ({ ...f, [k]: v }));
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayIST();
+  const sending = useRef(false); // blocks a second submit while the first request is in flight
+
+  // One place for every rule, so a field can be re-checked on its own as soon as it is edited.
+  const problem = (k: string, f = form): string | null => {
+    switch (k) {
+      case 'name': return nameProblem(f.name, 80);
+      case 'phone': return phoneProblem(f.phone);
+      case 'eventDate': return eventDateProblem(f.eventDate);
+      case 'consent': return f.consent ? null : 'Please tick the box to agree to be contacted';
+      default: return null;
+    }
+  };
+  const FIELD_IDS: Record<string, string> = { name: 'enq-name', phone: 'enq-phone', eventDate: 'enq-date', consent: 'enq-consent' };
+  // After a first failed attempt the error follows the field: it updates or disappears as the value is corrected.
+  const change = (k: string, v: any) => {
+    const next = { ...form, [k]: v };
+    set(k, v);
+    if (errors[k] !== undefined) {
+      const p = problem(k, next);
+      setErrors((e) => { const n = { ...e }; if (p) n[k] = p; else delete n[k]; return n; });
+    }
+    if (formError) setFormError('');
+  };
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
+    if (sending.current) return;
     const errs: Record<string, string> = {};
-    if (form.name.trim().length < 2) errs.name = 'Please enter your name';
-    if (!/^(\+?91|0)?[6-9]\d{9}$/.test(form.phone.replace(/[\s-]/g, ''))) errs.phone = 'Enter a valid 10-digit mobile number';
-    if (!form.consent) errs.consent = 'Please agree to be contacted';
+    for (const k of ['name', 'phone', 'eventDate', 'consent']) {
+      const p = problem(k);
+      if (p) errs[k] = p;
+    }
     setErrors(errs);
-    if (Object.keys(errs).length) return;
+    const firstBad = Object.keys(FIELD_IDS).find((k) => errs[k]);
+    if (firstBad) {
+      setFormError('');
+      document.getElementById(FIELD_IDS[firstBad])?.focus();
+      return;
+    }
+    sending.current = true;
     setBusy(true);
     setFormError('');
     try {
       const res = await request<{ ref: string }>('POST', '/api/public/enquiries', {
-        name: form.name,
+        name: form.name.trim(),
         phone: form.phone,
         eventDate: form.eventDate || null,
         eventCity: form.eventCity || null,
@@ -37,13 +69,15 @@ export default function EnquireSheet({ artist, defaultCity, onClose }: { artist:
         artistId: artist?.id ?? null,
         consent: true,
         website: form.website,
-        pageUrl: window.location.pathname + window.location.search,
+        pageUrl: (window.location.pathname + window.location.search).slice(0, 300),
       });
       setDone(res.ref);
     } catch (err) {
       if (err instanceof ApiError && err.status === 429) setFormError('Too many requests. Please try again in a little while, or message us on WhatsApp.');
-      else setFormError(err instanceof ApiError ? err.message : 'Something went wrong. Please try again or message us on WhatsApp.');
+      else if (err instanceof ApiError) setFormError(err.status >= 500 ? 'Something went wrong on our side. Please try again in a moment, or message us on WhatsApp.' : err.message);
+      else setFormError(NETWORK_ERROR);
     } finally {
+      sending.current = false;
       setBusy(false);
     }
   }
@@ -67,7 +101,7 @@ export default function EnquireSheet({ artist, defaultCity, onClose }: { artist:
 
   return (
     <Sheet onClose={onClose} label="Enquire about this artist">
-      <form onSubmit={submit} noValidate style={{ display: 'contents' }}>
+      <form onSubmit={submit} noValidate aria-busy={busy} style={{ display: 'contents' }}>
         <div className="sheet__head">
           <h2 className="sheet__title" style={{ fontSize: 20 }}>{artist ? 'Enquire about this artist' : 'Tell us about your event'}</h2>
           <button type="button" className="icon-btn" aria-label="Close" onClick={onClose}><CloseIcon /></button>
@@ -87,33 +121,34 @@ export default function EnquireSheet({ artist, defaultCity, onClose }: { artist:
           )}
 
           <div className="field">
-            <label htmlFor="enq-name">Your name</label>
-            <input id="enq-name" className={`input${errors.name ? ' is-error' : ''}`} autoComplete="name" value={form.name} onChange={(e) => set('name', e.target.value)} />
-            {errors.name && <span className="form-error">{errors.name}</span>}
+            <label htmlFor="enq-name">Your name <span className="req" aria-hidden="true">*</span><span className="sr-only"> (required)</span></label>
+            <input id="enq-name" className={`input${errors.name ? ' is-error' : ''}`} autoComplete="name" maxLength={80} required aria-required="true" aria-invalid={!!errors.name} aria-describedby={errors.name ? 'enq-name-err' : undefined} value={form.name} onChange={(e) => change('name', e.target.value)} />
+            {errors.name && <span className="form-error" id="enq-name-err" role="alert">{errors.name}</span>}
           </div>
 
           <div className="field">
-            <label htmlFor="enq-phone">WhatsApp number</label>
+            <label htmlFor="enq-phone">WhatsApp number <span className="req" aria-hidden="true">*</span><span className="sr-only"> (required)</span></label>
             <div className={`input input--phone${errors.phone ? ' is-error' : ''}`}>
               <span>+91</span>
-              <input id="enq-phone" type="tel" inputMode="numeric" autoComplete="tel-national" placeholder="98765 43210" value={form.phone} onChange={(e) => set('phone', e.target.value)} />
+              <input id="enq-phone" type="tel" inputMode="numeric" autoComplete="tel-national" placeholder="98765 43210" maxLength={20} required aria-required="true" aria-invalid={!!errors.phone} aria-describedby={errors.phone ? 'enq-phone-err' : undefined} value={form.phone} onChange={(e) => change('phone', e.target.value)} />
             </div>
-            {errors.phone && <span className="form-error">{errors.phone}</span>}
+            {errors.phone && <span className="form-error" id="enq-phone-err" role="alert">{errors.phone}</span>}
           </div>
 
           <div style={{ display: 'grid', gap: 12, gridTemplateColumns: '1fr 1fr' }}>
             <div className="field">
-              <label htmlFor="enq-date">Event date</label>
-              <input id="enq-date" type="date" min={today} className="input" value={form.eventDate} onChange={(e) => set('eventDate', e.target.value)} />
+              <label htmlFor="enq-date">Event date <span className="hint">(optional)</span></label>
+              <input id="enq-date" type="date" min={today} className={`input${errors.eventDate ? ' is-error' : ''}`} aria-invalid={!!errors.eventDate} aria-describedby={errors.eventDate ? 'enq-date-err' : undefined} value={form.eventDate} onChange={(e) => change('eventDate', e.target.value)} />
+              {errors.eventDate && <span className="form-error" id="enq-date-err" role="alert">{errors.eventDate}</span>}
             </div>
             <div className="field">
-              <label htmlFor="enq-city">Event city</label>
-              <input id="enq-city" className="input" autoComplete="address-level2" value={form.eventCity} onChange={(e) => set('eventCity', e.target.value)} />
+              <label htmlFor="enq-city">Event city <span className="hint">(optional)</span></label>
+              <input id="enq-city" className="input" autoComplete="address-level2" maxLength={80} value={form.eventCity} onChange={(e) => set('eventCity', e.target.value)} />
             </div>
           </div>
 
           <div className="field">
-            <span className="label">Occasion</span>
+            <span className="label">Occasion <span className="hint">(optional)</span></span>
             <div className="chips" role="group" aria-label="Occasion">
               {OCCASIONS.map((o) => {
                 const on = form.occasion === o;
@@ -134,13 +169,14 @@ export default function EnquireSheet({ artist, defaultCity, onClose }: { artist:
           </div>
 
           <label className="check">
-            <input type="checkbox" checked={form.consent} onChange={(e) => set('consent', e.target.checked)} />
-            <span>I agree to be contacted by myartist.in on WhatsApp or phone about this enquiry.{errors.consent && <><br /><span className="form-error">{errors.consent}</span></>}</span>
+            <input id="enq-consent" type="checkbox" required aria-required="true" aria-invalid={!!errors.consent} aria-describedby={errors.consent ? 'enq-consent-err' : undefined} checked={form.consent} onChange={(e) => change('consent', e.target.checked)} />
+            <span>I agree to be contacted by myartist.in on WhatsApp or phone about this enquiry. <span className="req" aria-hidden="true">*</span>{errors.consent && <><br /><span className="form-error" id="enq-consent-err" role="alert">{errors.consent}</span></>}</span>
           </label>
+          <p className="form-note" style={{ margin: 0 }}><span className="req" aria-hidden="true">*</span> Required</p>
           {formError && <p className="form-error" role="alert">{formError}</p>}
         </div>
         <div className="sheet__foot">
-          <button className="btn btn--primary btn--block" type="submit" disabled={busy}>{busy ? 'Sending…' : 'Send enquiry'}</button>
+          <button className="btn btn--primary btn--block" type="submit" disabled={busy} aria-disabled={busy}>{busy ? 'Sending…' : 'Send enquiry'}</button>
           <p className="form-note" style={{ textAlign: 'center' }}>Our team will reach you on WhatsApp or call with the artist&apos;s details and other options.</p>
         </div>
       </form>

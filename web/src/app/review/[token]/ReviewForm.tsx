@@ -1,7 +1,8 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ApiError, request } from '@/lib/client';
 import { CheckIcon, StarIcon } from '@/lib/icons';
+import { NETWORK_ERROR, nameProblem } from '@/lib/validate';
 
 type Info = { valid: true; artist: { name: string; category: string | null; headline: string | null }; booking: { occasion: string | null; city: string | null; eventDate: string | null }; categories: { key: string; label: string }[] } | { valid: false; reason: string };
 
@@ -31,6 +32,8 @@ export default function ReviewForm({ token }: { token: string }) {
   const [name, setName] = useState('');
   const [consent, setConsent] = useState(false);
   const [error, setError] = useState('');
+  const [errs, setErrs] = useState<Record<string, string>>({}); // field errors: rating:<key>, name, consent
+  const sending = useRef(false);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
 
@@ -55,14 +58,26 @@ export default function ReviewForm({ token }: { token: string }) {
     );
   }
 
-  const allRated = info.categories.every((c) => ratings[c.key]);
   const eventBits = [info.booking.occasion, info.booking.city].filter(Boolean).join(' · ');
 
+  const categories = info.categories;
   async function submit(e: React.FormEvent) {
     e.preventDefault();
-    if (!allRated) return setError('Please rate every category.');
-    if (name.trim().length < 2) return setError('Please add your name.');
-    if (!consent) return setError('Please confirm to publish your review.');
+    if (sending.current) return;
+    const found: Record<string, string> = {};
+    for (const c of categories) if (!ratings[c.key]) found['rating:' + c.key] = 'Please choose a star rating';
+    const np = nameProblem(name, 60);
+    if (np) found.name = np;
+    if (!consent) found.consent = 'Please tick the box to confirm your review';
+    setErrs(found);
+    const first = Object.keys(found)[0];
+    if (first) {
+      setError('');
+      const target = first.startsWith('rating:') ? document.querySelector(`[data-rate="${first.slice(7)}"] button`) : document.getElementById(first === 'name' ? 'rv-name' : 'rv-consent');
+      (target as HTMLElement | null)?.focus();
+      return;
+    }
+    sending.current = true;
     setBusy(true);
     setError('');
     try {
@@ -70,8 +85,10 @@ export default function ReviewForm({ token }: { token: string }) {
       setDone(true);
     } catch (err) {
       if (err instanceof ApiError && err.status === 410) setInfo({ valid: false, reason: err.data?.reason || 'used' });
-      else setError(err instanceof ApiError ? err.message : 'Something went wrong. Please try again.');
+      else if (err instanceof ApiError) setError(err.status >= 500 ? 'Something went wrong on our side. Please try again in a moment.' : err.message);
+      else setError(NETWORK_ERROR);
     } finally {
+      sending.current = false;
       setBusy(false);
     }
   }
@@ -84,9 +101,12 @@ export default function ReviewForm({ token }: { token: string }) {
 
       <div className="review__box">
         {info.categories.map((c) => (
-          <div className="rate-row" key={c.key}>
-            <span>{c.label}</span>
-            <Stars value={ratings[c.key] || 0} onChange={(n) => setRatings((r) => ({ ...r, [c.key]: n }))} label={c.label} />
+          <div key={c.key}>
+            <div className="rate-row" data-rate={c.key}>
+              <span>{c.label}</span>
+              <Stars value={ratings[c.key] || 0} onChange={(n) => { setRatings((r) => ({ ...r, [c.key]: n })); setErrs((e) => { const x = { ...e }; delete x['rating:' + c.key]; return x; }); }} label={c.label} />
+            </div>
+            {errs['rating:' + c.key] && <span className="form-error" role="alert">{errs['rating:' + c.key]}</span>}
           </div>
         ))}
 
@@ -96,14 +116,15 @@ export default function ReviewForm({ token }: { token: string }) {
         </div>
 
         <div className="field">
-          <label htmlFor="rv-name">Your name</label>
-          <input id="rv-name" className="input" autoComplete="name" value={name} onChange={(e) => setName(e.target.value)} />
+          <label htmlFor="rv-name">Your name <span style={{ color: 'var(--orange-2)' }} aria-hidden="true">*</span><span className="sr-only"> (required)</span></label>
+          <input id="rv-name" className={`input${errs.name ? ' is-error' : ''}`} autoComplete="name" maxLength={60} required aria-required="true" aria-invalid={!!errs.name} aria-describedby={errs.name ? 'rv-name-err' : undefined} value={name} onChange={(e) => { setName(e.target.value); if (errs.name) setErrs((x) => { const n = { ...x }; const p = nameProblem(e.target.value, 60); if (p) n.name = p; else delete n.name; return n; }); }} />
+          {errs.name && <span className="form-error" id="rv-name-err" role="alert">{errs.name}</span>}
           <span className="hint">Only your first name and initial are shown publicly.</span>
         </div>
 
         <label className="check">
-          <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
-          <span>I confirm this review is honest and based on my own experience, and I agree to it being published on myartist.in.</span>
+          <input id="rv-consent" type="checkbox" required aria-required="true" aria-invalid={!!errs.consent} aria-describedby={errs.consent ? 'rv-consent-err' : undefined} checked={consent} onChange={(e) => { setConsent(e.target.checked); if (e.target.checked) setErrs((x) => { const n = { ...x }; delete n.consent; return n; }); }} />
+          <span>I confirm this review is honest and based on my own experience, and I agree to it being published on myartist.in. <span style={{ color: 'var(--orange-2)' }} aria-hidden="true">*</span>{errs.consent && <><br /><span className="form-error" id="rv-consent-err" role="alert">{errs.consent}</span></>}</span>
         </label>
 
         {error && <p className="form-error" role="alert">{error}</p>}
